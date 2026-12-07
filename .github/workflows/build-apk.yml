@@ -17,6 +17,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download Public Textures and Sounds
+        run: |
+          mkdir -p app/src/main/assets/textures app/src/main/assets/sfx
+          curl -fsSL "https://raw.githubusercontent.com/cyberbotics/webots/R2022b/projects/default/worlds/textures/asphalt.jpg" -o app/src/main/assets/textures/asphalt.jpg || true
+          curl -fsSL "https://raw.githubusercontent.com/wrg32786/aigent-talking-head/main/kit/sfx/whoosh.wav" -o app/src/main/assets/sfx/whoosh.wav || true
+          curl -fsSL "https://raw.githubusercontent.com/wrg32786/aigent-talking-head/main/kit/sfx/swipe.wav" -o app/src/main/assets/sfx/swipe.wav || true
+          curl -fsSL "https://raw.githubusercontent.com/wrg32786/aigent-talking-head/main/kit/sfx/boom.wav" -o app/src/main/assets/sfx/boom.wav || true
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
       - name: Upload APK
