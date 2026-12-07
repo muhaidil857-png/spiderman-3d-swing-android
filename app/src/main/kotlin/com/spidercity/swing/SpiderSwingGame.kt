@@ -3,9 +3,12 @@ package com.spidercity.swing
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.InputAdapter
+import com.badlogic.gdx.audio.Sound
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
 import com.badlogic.gdx.graphics.PerspectiveCamera
+import com.badlogic.gdx.graphics.Pixmap
+import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.VertexAttributes.Usage
 import com.badlogic.gdx.graphics.g2d.BitmapFont
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
@@ -15,12 +18,14 @@ import com.badlogic.gdx.graphics.g3d.Model
 import com.badlogic.gdx.graphics.g3d.ModelBatch
 import com.badlogic.gdx.graphics.g3d.ModelInstance
 import com.badlogic.gdx.graphics.g3d.attributes.ColorAttribute
+import com.badlogic.gdx.graphics.g3d.attributes.TextureAttribute
 import com.badlogic.gdx.graphics.g3d.environment.DirectionalLight
 import com.badlogic.gdx.graphics.g3d.utils.ModelBuilder
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.math.Vector3
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -47,15 +52,27 @@ class SpiderSwingGame : ApplicationAdapter() {
     private lateinit var font: BitmapFont
 
     private val createdModels = mutableListOf<Model>()
+    private val createdTextures = mutableListOf<Texture>()
     private val cityInstances = mutableListOf<ModelInstance>()
     private val buildings = mutableListOf<Building>()
 
+    private var sfxSwing: Sound? = null
+    private var sfxJump: Sound? = null
+    private var sfxLand: Sound? = null
+
     private lateinit var torso: ModelInstance
+    private lateinit var pelvis: ModelInstance
     private lateinit var head: ModelInstance
-    private lateinit var leftArm: ModelInstance
-    private lateinit var rightArm: ModelInstance
-    private lateinit var leftLeg: ModelInstance
-    private lateinit var rightLeg: ModelInstance
+    private lateinit var eyeLeft: ModelInstance
+    private lateinit var eyeRight: ModelInstance
+    private lateinit var leftUpperArm: ModelInstance
+    private lateinit var leftForearm: ModelInstance
+    private lateinit var rightUpperArm: ModelInstance
+    private lateinit var rightForearm: ModelInstance
+    private lateinit var leftThigh: ModelInstance
+    private lateinit var leftShin: ModelInstance
+    private lateinit var rightThigh: ModelInstance
+    private lateinit var rightShin: ModelInstance
     private lateinit var webInstance: ModelInstance
 
     private val pos = Vector3(0f, 3f, 0f)
@@ -65,11 +82,22 @@ class SpiderSwingGame : ApplicationAdapter() {
     private var camPitch = 18f
     private var onGround = false
 
+    // Strictly 2x jump mechanic
+    private var jumpsRemaining = 2
+
+    // Wall crawling mechanic
+    private var isWallCrawling = false
+    private var crawlingBuilding: Building? = null
+    private val wallNormal = Vector3(0f, 0f, 1f)
+    private var crawlAnimTime = 0f
+
+    // Web swinging mechanic
     private var isSwinging = false
     private val webAnchor = Vector3()
     private var ropeLength = 20f
-    private var swingTimer = 0f
+    private var animTimer = 0f
 
+    // Touch controls
     private var joyPointer = -1
     private val joyCenter = Vector2()
     private val joyPos = Vector2()
@@ -86,7 +114,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch = ModelBatch()
         shapeRenderer = ShapeRenderer()
         spriteBatch = SpriteBatch()
-        font = BitmapFont().apply { data.setScale(2.2f) }
+        font = BitmapFont().apply { data.setScale(2.1f) }
 
         cam = PerspectiveCamera(68f, Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()).apply {
             near = 0.3f
@@ -94,15 +122,112 @@ class SpiderSwingGame : ApplicationAdapter() {
         }
 
         environment = Environment().apply {
-            set(ColorAttribute(ColorAttribute.AmbientLight, 0.52f, 0.55f, 0.65f, 1f))
+            set(ColorAttribute(ColorAttribute.AmbientLight, 0.56f, 0.58f, 0.68f, 1f))
             add(DirectionalLight().set(0.95f, 0.92f, 0.85f, -0.6f, -0.9f, -0.4f))
             add(DirectionalLight().set(0.35f, 0.45f, 0.7f, 0.5f, -0.4f, 0.6f))
         }
 
+        loadSounds()
         buildCity()
         buildSpiderMan()
         updateLayout()
         setupInput()
+    }
+
+    private fun loadSounds() {
+        sfxSwing = loadSoundSafe("sfx/whoosh.wav")
+        sfxJump = loadSoundSafe("sfx/swipe.wav")
+        sfxLand = loadSoundSafe("sfx/boom.wav")
+    }
+
+    private fun loadSoundSafe(path: String): Sound? {
+        return try {
+            if (Gdx.files.internal(path).exists()) Gdx.audio.newSound(Gdx.files.internal(path)) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun loadPublicTextureOrFallback(path: String, fallback: () -> Texture): Texture {
+        return try {
+            if (Gdx.files.internal(path).exists()) {
+                Texture(Gdx.files.internal(path)).apply {
+                    setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+                    setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+                    createdTextures.add(this)
+                }
+            } else {
+                fallback()
+            }
+        } catch (_: Exception) {
+            fallback()
+        }
+    }
+
+    private fun makeAsphaltTexture(): Texture {
+        val pm = Pixmap(128, 128, Pixmap.Format.RGBA8888)
+        val rng = Random(7)
+        for (y in 0 until 128) {
+            for (x in 0 until 128) {
+                val n = 0.16f + rng.nextFloat() * 0.06f
+                pm.setColor(n, n, n + 0.02f, 1f)
+                pm.drawPixel(x, y)
+            }
+        }
+        pm.setColor(0.85f, 0.72f, 0.2f, 1f)
+        pm.fillRectangle(61, 8, 6, 44)
+        pm.fillRectangle(61, 76, 6, 44)
+        return Texture(pm).apply {
+            pm.dispose()
+            setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+            createdTextures.add(this)
+        }
+    }
+
+    private fun makeBuildingTexture(base: Color, winLit: Color, winDark: Color): Texture {
+        val pm = Pixmap(128, 128, Pixmap.Format.RGBA8888)
+        pm.setColor(base)
+        pm.fill()
+        val rng = Random((base.r * 1000 + base.g * 100).toInt())
+        for (row in 0 until 8) {
+            for (col in 0 until 8) {
+                val lit = rng.nextFloat() > 0.35f
+                pm.setColor(if (lit) winLit else winDark)
+                pm.fillRectangle(col * 16 + 3, row * 16 + 3, 10, 11)
+            }
+        }
+        return Texture(pm).apply {
+            pm.dispose()
+            setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+            createdTextures.add(this)
+        }
+    }
+
+    private fun makeSuitTexture(isRed: Boolean): Texture {
+        val pm = Pixmap(128, 128, Pixmap.Format.RGBA8888)
+        if (isRed) {
+            pm.setColor(0.84f, 0.10f, 0.14f, 1f)
+            pm.fill()
+            pm.setColor(0.15f, 0.04f, 0.06f, 0.85f)
+            for (i in 0 until 128 step 16) {
+                pm.drawLine(i, 0, i, 127)
+                pm.drawLine(0, i, 127, i)
+            }
+            pm.setColor(0.08f, 0.08f, 0.10f, 1f)
+            pm.fillCircle(64, 64, 12)
+        } else {
+            pm.setColor(0.09f, 0.22f, 0.66f, 1f)
+            pm.fill()
+            pm.setColor(0.05f, 0.12f, 0.40f, 0.5f)
+            for (i in 0 until 128 step 12) {
+                pm.drawLine(i, 0, i, 127)
+            }
+        }
+        return Texture(pm).apply {
+            pm.dispose()
+            setWrap(Texture.TextureWrap.Repeat, Texture.TextureWrap.Repeat)
+            createdTextures.add(this)
+        }
     }
 
     private fun updateLayout() {
@@ -117,38 +242,37 @@ class SpiderSwingGame : ApplicationAdapter() {
 
     private fun buildCity() {
         val mb = ModelBuilder()
-        val groundModel = mb.createBox(
-            700f, 1f, 700f,
-            Material(ColorAttribute.createDiffuse(Color(0.14f, 0.15f, 0.18f, 1f))),
-            (Usage.Position or Usage.Normal).toLong()
-        )
+        val attrs = (Usage.Position or Usage.Normal or Usage.TextureCoordinates).toLong()
+
+        val asphaltTex = loadPublicTextureOrFallback("textures/asphalt.jpg") { makeAsphaltTexture() }
+        val groundMat = Material(TextureAttribute.createDiffuse(asphaltTex))
+        val roadMat = Material(TextureAttribute.createDiffuse(asphaltTex), ColorAttribute.createDiffuse(0.75f, 0.75f, 0.78f, 1f))
+
+        val groundModel = mb.createBox(700f, 1f, 700f, groundMat, attrs)
         createdModels.add(groundModel)
         cityInstances.add(ModelInstance(groundModel, 0f, -0.5f, 0f))
 
-        val roadMat = Material(ColorAttribute.createDiffuse(Color(0.22f, 0.23f, 0.26f, 1f)))
         val rng = Random(42)
         val gridCount = 4
         val spacing = 48f
 
         for (gx in -gridCount..gridCount) {
-            val roadH = mb.createBox(650f, 0.12f, 14f, roadMat, (Usage.Position or Usage.Normal).toLong())
+            val roadH = mb.createBox(650f, 0.12f, 14f, roadMat, attrs)
             createdModels.add(roadH)
             cityInstances.add(ModelInstance(roadH, 0f, 0.05f, gx * spacing))
 
-            val roadV = mb.createBox(14f, 0.12f, 650f, roadMat, (Usage.Position or Usage.Normal).toLong())
+            val roadV = mb.createBox(14f, 0.12f, 650f, roadMat, attrs)
             createdModels.add(roadV)
             cityInstances.add(ModelInstance(roadV, gx * spacing, 0.05f, 0f))
         }
 
-        val palette = listOf(
-            Color(0.24f, 0.28f, 0.36f, 1f),
-            Color(0.32f, 0.34f, 0.39f, 1f),
-            Color(0.20f, 0.25f, 0.32f, 1f),
-            Color(0.36f, 0.32f, 0.30f, 1f),
-            Color(0.18f, 0.24f, 0.28f, 1f)
+        val buildingMats = listOf(
+            Material(TextureAttribute.createDiffuse(makeBuildingTexture(Color(0.18f, 0.22f, 0.30f, 1f), Color(0.80f, 0.90f, 1f, 1f), Color(0.10f, 0.14f, 0.20f, 1f)))),
+            Material(TextureAttribute.createDiffuse(makeBuildingTexture(Color(0.28f, 0.30f, 0.35f, 1f), Color(1.0f, 0.92f, 0.70f, 1f), Color(0.14f, 0.15f, 0.18f, 1f)))),
+            Material(TextureAttribute.createDiffuse(makeBuildingTexture(Color(0.34f, 0.25f, 0.22f, 1f), Color(0.95f, 0.85f, 0.68f, 1f), Color(0.16f, 0.12f, 0.12f, 1f)))),
+            Material(TextureAttribute.createDiffuse(makeBuildingTexture(Color(0.16f, 0.24f, 0.28f, 1f), Color(0.70f, 0.92f, 0.98f, 1f), Color(0.08f, 0.13f, 0.16f, 1f))))
         )
-        val winMat = Material(ColorAttribute.createDiffuse(Color(0.75f, 0.88f, 1.0f, 1f)))
-        val roofMat = Material(ColorAttribute.createDiffuse(Color(0.45f, 0.47f, 0.52f, 1f)))
+        val roofMat = Material(ColorAttribute.createDiffuse(Color(0.42f, 0.44f, 0.48f, 1f)))
 
         for (gx in -gridCount until gridCount) {
             for (gz in -gridCount until gridCount) {
@@ -159,34 +283,14 @@ class SpiderSwingGame : ApplicationAdapter() {
                 val bw = rng.nextFloat() * 10f + 16f
                 val bd = rng.nextFloat() * 10f + 16f
                 val bh = rng.nextFloat() * 68f + 26f
-                val color = palette[rng.nextInt(palette.size)]
+                val mat = buildingMats[rng.nextInt(buildingMats.size)]
 
-                val bModel = mb.createBox(
-                    bw, bh, bd,
-                    Material(ColorAttribute.createDiffuse(color)),
-                    (Usage.Position or Usage.Normal).toLong()
-                )
+                val bModel = mb.createBox(bw, bh, bd, mat, attrs)
                 createdModels.add(bModel)
                 cityInstances.add(ModelInstance(bModel, cx, bh * 0.5f, cz))
                 buildings.add(Building(cx, cz, bw, bd, bh))
 
-                val bands = max(2, (bh / 14f).toInt())
-                for (b in 1 until bands) {
-                    val wy = b * (bh / bands)
-                    val bandModel = mb.createBox(
-                        bw + 0.25f, 1.4f, bd + 0.25f,
-                        winMat,
-                        (Usage.Position or Usage.Normal).toLong()
-                    )
-                    createdModels.add(bandModel)
-                    cityInstances.add(ModelInstance(bandModel, cx, wy, cz))
-                }
-
-                val topModel = mb.createBox(
-                    bw * 0.45f, 3.2f, bd * 0.45f,
-                    roofMat,
-                    (Usage.Position or Usage.Normal).toLong()
-                )
+                val topModel = mb.createBox(bw * 0.45f, 3.2f, bd * 0.45f, roofMat, (Usage.Position or Usage.Normal).toLong())
                 createdModels.add(topModel)
                 cityInstances.add(ModelInstance(topModel, cx, bh + 1.6f, cz))
             }
@@ -195,23 +299,38 @@ class SpiderSwingGame : ApplicationAdapter() {
 
     private fun buildSpiderMan() {
         val mb = ModelBuilder()
-        val red = Material(ColorAttribute.createDiffuse(Color(0.86f, 0.12f, 0.14f, 1f)))
-        val blue = Material(ColorAttribute.createDiffuse(Color(0.10f, 0.22f, 0.68f, 1f)))
-        val white = Material(ColorAttribute.createDiffuse(Color(0.95f, 0.97f, 1f, 1f)))
+        val attrs = (Usage.Position or Usage.Normal or Usage.TextureCoordinates).toLong()
+        val redTex = makeSuitTexture(true)
+        val blueTex = makeSuitTexture(false)
 
-        val torsoM = mb.createBox(0.75f, 1.05f, 0.42f, red, (Usage.Position or Usage.Normal).toLong())
-        val headM = mb.createSphere(0.55f, 0.62f, 0.55f, 12, 12, red, (Usage.Position or Usage.Normal).toLong())
-        val armM = mb.createBox(0.24f, 0.95f, 0.24f, blue, (Usage.Position or Usage.Normal).toLong())
-        val legM = mb.createBox(0.28f, 1.05f, 0.28f, blue, (Usage.Position or Usage.Normal).toLong())
-        val webM = mb.createCylinder(0.08f, 1f, 0.08f, 6, white, (Usage.Position or Usage.Normal).toLong())
+        val redMat = Material(TextureAttribute.createDiffuse(redTex))
+        val blueMat = Material(TextureAttribute.createDiffuse(blueTex))
+        val whiteMat = Material(ColorAttribute.createDiffuse(Color(0.96f, 0.98f, 1f, 1f)))
 
-        createdModels.addAll(listOf(torsoM, headM, armM, legM, webM))
+        val torsoM = mb.createBox(0.72f, 0.85f, 0.40f, redMat, attrs)
+        val pelvisM = mb.createBox(0.62f, 0.30f, 0.36f, blueMat, attrs)
+        val headM = mb.createSphere(0.50f, 0.58f, 0.50f, 14, 14, redMat, attrs)
+        val eyeM = mb.createBox(0.14f, 0.10f, 0.08f, whiteMat, (Usage.Position or Usage.Normal).toLong())
+        val upperArmM = mb.createBox(0.22f, 0.48f, 0.22f, redMat, attrs)
+        val forearmM = mb.createBox(0.20f, 0.48f, 0.20f, blueMat, attrs)
+        val thighM = mb.createBox(0.26f, 0.52f, 0.26f, blueMat, attrs)
+        val shinM = mb.createBox(0.24f, 0.52f, 0.24f, redMat, attrs)
+        val webM = mb.createCylinder(0.07f, 1f, 0.07f, 6, whiteMat, (Usage.Position or Usage.Normal).toLong())
+
+        createdModels.addAll(listOf(torsoM, pelvisM, headM, eyeM, upperArmM, forearmM, thighM, shinM, webM))
         torso = ModelInstance(torsoM)
+        pelvis = ModelInstance(pelvisM)
         head = ModelInstance(headM)
-        leftArm = ModelInstance(armM)
-        rightArm = ModelInstance(armM)
-        leftLeg = ModelInstance(legM)
-        rightLeg = ModelInstance(legM)
+        eyeLeft = ModelInstance(eyeM)
+        eyeRight = ModelInstance(eyeM)
+        leftUpperArm = ModelInstance(upperArmM)
+        leftForearm = ModelInstance(forearmM)
+        rightUpperArm = ModelInstance(upperArmM)
+        rightForearm = ModelInstance(forearmM)
+        leftThigh = ModelInstance(thighM)
+        leftShin = ModelInstance(shinM)
+        rightThigh = ModelInstance(thighM)
+        rightShin = ModelInstance(shinM)
         webInstance = ModelInstance(webM)
     }
 
@@ -294,6 +413,9 @@ class SpiderSwingGame : ApplicationAdapter() {
     }
 
     private fun startSwing() {
+        isWallCrawling = false
+        crawlingBuilding = null
+
         val rad = camYaw * MathUtils.degreesToRadians
         val fwdX = -sin(rad)
         val fwdZ = -cos(rad)
@@ -325,9 +447,9 @@ class SpiderSwingGame : ApplicationAdapter() {
             isSwinging = true
             webAnchor.set(candidate)
             ropeLength = max(8f, pos.dst(webAnchor) * 0.94f)
-            swingTimer = 0f
             onGround = false
             if (vel.y < 3f) vel.y += 5f
+            sfxSwing?.play(0.75f)
         }
     }
 
@@ -339,20 +461,39 @@ class SpiderSwingGame : ApplicationAdapter() {
     }
 
     private fun triggerJump() {
-        if (onGround) {
-            vel.y = 18f
-            onGround = false
-        } else if (isSwinging) {
+        if (isWallCrawling) {
+            isWallCrawling = false
+            crawlingBuilding = null
+            vel.set(wallNormal.x * 14f, 16f, wallNormal.z * 14f)
+            jumpsRemaining = 1
+            sfxJump?.play(0.8f)
+            return
+        }
+
+        if (isSwinging) {
             releaseSwing()
             vel.y += 10f
             val rad = camYaw * MathUtils.degreesToRadians
             vel.x += -sin(rad) * 8f
             vel.z += -cos(rad) * 8f
-        } else {
-            val rad = camYaw * MathUtils.degreesToRadians
-            vel.x += -sin(rad) * 10f
-            vel.z += -cos(rad) * 10f
-            vel.y = max(vel.y + 6f, 9f)
+            jumpsRemaining = 1
+            sfxJump?.play(0.8f)
+            return
+        }
+
+        if (jumpsRemaining > 0) {
+            if (onGround) {
+                vel.y = 18f
+                onGround = false
+                jumpsRemaining = 1
+            } else {
+                vel.y = 16.5f
+                val rad = camYaw * MathUtils.degreesToRadians
+                vel.x += -sin(rad) * 6f
+                vel.z += -cos(rad) * 6f
+                jumpsRemaining = 0
+            }
+            sfxJump?.play(0.8f)
         }
     }
 
@@ -369,11 +510,18 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch.begin(cam)
         for (inst in cityInstances) modelBatch.render(inst, environment)
         modelBatch.render(torso, environment)
+        modelBatch.render(pelvis, environment)
         modelBatch.render(head, environment)
-        modelBatch.render(leftArm, environment)
-        modelBatch.render(rightArm, environment)
-        modelBatch.render(leftLeg, environment)
-        modelBatch.render(rightLeg, environment)
+        modelBatch.render(eyeLeft, environment)
+        modelBatch.render(eyeRight, environment)
+        modelBatch.render(leftUpperArm, environment)
+        modelBatch.render(leftForearm, environment)
+        modelBatch.render(rightUpperArm, environment)
+        modelBatch.render(rightForearm, environment)
+        modelBatch.render(leftThigh, environment)
+        modelBatch.render(leftShin, environment)
+        modelBatch.render(rightThigh, environment)
+        modelBatch.render(rightShin, environment)
         if (isSwinging) modelBatch.render(webInstance)
         modelBatch.end()
 
@@ -381,6 +529,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     }
 
     private fun updatePhysics(dt: Float) {
+        animTimer += dt
         val rad = camYaw * MathUtils.degreesToRadians
         val fwdX = -sin(rad)
         val fwdZ = -cos(rad)
@@ -390,14 +539,58 @@ class SpiderSwingGame : ApplicationAdapter() {
         val moveX = fwdX * joyInput.y + rightX * joyInput.x
         val moveZ = fwdZ * joyInput.y + rightZ * joyInput.x
 
+        if (isWallCrawling) {
+            val b = crawlingBuilding
+            if (b == null) {
+                isWallCrawling = false
+            } else {
+                jumpsRemaining = 2
+                vel.set(0f, 0f, 0f)
+                val climbSpeed = 12f
+                val tangentX = -wallNormal.z
+                val tangentZ = wallNormal.x
+
+                pos.y += joyInput.y * climbSpeed * dt
+                pos.x += tangentX * joyInput.x * climbSpeed * dt
+                pos.z += tangentZ * joyInput.x * climbSpeed * dt
+                if (joyInput.len() > 0.1f) crawlAnimTime += dt * 10f
+
+                val r = 0.7f
+                val minX = b.x - b.width * 0.5f - r
+                val maxX = b.x + b.width * 0.5f + r
+                val minZ = b.z - b.depth * 0.5f - r
+                val maxZ = b.z + b.depth * 0.5f + r
+
+                if (abs(wallNormal.x) > 0.5f) {
+                    pos.z = MathUtils.clamp(pos.z, minZ + 0.1f, maxZ - 0.1f)
+                } else {
+                    pos.x = MathUtils.clamp(pos.x, minX + 0.1f, maxX - 0.1f)
+                }
+
+                if (pos.y >= b.height) {
+                    isWallCrawling = false
+                    crawlingBuilding = null
+                    pos.y = b.height + 1.2f
+                    pos.x -= wallNormal.x * 1.4f
+                    pos.z -= wallNormal.z * 1.4f
+                    onGround = true
+                } else if (pos.y <= 1.2f) {
+                    isWallCrawling = false
+                    crawlingBuilding = null
+                    pos.y = 1.2f
+                    onGround = true
+                }
+                yaw = atan2(wallNormal.x, wallNormal.z) * MathUtils.radiansToDegrees
+                return
+            }
+        }
+
         vel.y -= 28f * dt
 
         if (isSwinging) {
-            swingTimer += dt
             val pump = if (joyInput.len() > 0.1f) 32f else 18f
             vel.x += (moveX * pump + fwdX * 9f) * dt
             vel.z += (moveZ * pump + fwdZ * 9f) * dt
-
             pos.mulAdd(vel, dt)
 
             val toPlayer = Vector3(pos).sub(webAnchor)
@@ -406,9 +599,7 @@ class SpiderSwingGame : ApplicationAdapter() {
                 val dir = toPlayer.scl(1f / dist)
                 pos.set(webAnchor).mulAdd(dir, ropeLength)
                 val radialVel = vel.dot(dir)
-                if (radialVel > 0f) {
-                    vel.mulAdd(dir, -radialVel)
-                }
+                if (radialVel > 0f) vel.mulAdd(dir, -radialVel)
             }
             vel.scl(0.996f)
         } else {
@@ -433,11 +624,14 @@ class SpiderSwingGame : ApplicationAdapter() {
             pos.mulAdd(vel, dt)
         }
 
+        val prevInAir = !onGround
         onGround = false
         if (pos.y < 1.2f) {
+            if (prevInAir && vel.y < -8f) sfxLand?.play(0.6f)
             pos.y = 1.2f
             if (vel.y < 0f) vel.y = 0f
             onGround = true
+            jumpsRemaining = 2
         }
 
         val r = 0.7f
@@ -449,9 +643,11 @@ class SpiderSwingGame : ApplicationAdapter() {
 
             if (pos.x in minX..maxX && pos.z in minZ..maxZ) {
                 if (pos.y >= b.height - 0.5f && pos.y <= b.height + 1.3f && vel.y <= 0f) {
+                    if (prevInAir && vel.y < -8f) sfxLand?.play(0.6f)
                     pos.y = b.height + 1.2f
                     vel.y = 0f
                     onGround = true
+                    jumpsRemaining = 2
                 } else if (pos.y < b.height - 0.5f) {
                     val dLeft = pos.x - minX
                     val dRight = maxX - pos.x
@@ -459,17 +655,25 @@ class SpiderSwingGame : ApplicationAdapter() {
                     val dBack = maxZ - pos.z
                     val minD = min(min(dLeft, dRight), min(dFront, dBack))
                     when (minD) {
-                        dLeft -> { pos.x = minX; if (vel.x > 0f) vel.x = 0f }
-                        dRight -> { pos.x = maxX; if (vel.x < 0f) vel.x = 0f }
-                        dFront -> { pos.z = minZ; if (vel.z > 0f) vel.z = 0f }
-                        else -> { pos.z = maxZ; if (vel.z < 0f) vel.z = 0f }
+                        dLeft -> { pos.x = minX; wallNormal.set(-1f, 0f, 0f); if (vel.x > 0f) vel.x = 0f }
+                        dRight -> { pos.x = maxX; wallNormal.set(1f, 0f, 0f); if (vel.x < 0f) vel.x = 0f }
+                        dFront -> { pos.z = minZ; wallNormal.set(0f, 0f, -1f); if (vel.z > 0f) vel.z = 0f }
+                        else -> { pos.z = maxZ; wallNormal.set(0f, 0f, 1f); if (vel.z < 0f) vel.z = 0f }
+                    }
+                    if (!onGround && !isSwinging && pos.y > 2.2f) {
+                        isWallCrawling = true
+                        crawlingBuilding = b
+                        jumpsRemaining = 2
+                        vel.set(0f, 0f, 0f)
+                        sfxLand?.play(0.45f)
+                        break
                     }
                 }
             }
         }
 
         val speedXZ = sqrt(vel.x * vel.x + vel.z * vel.z)
-        if (speedXZ > 0.6f) {
+        if (speedXZ > 0.6f && !isWallCrawling) {
             val targetYaw = atan2(-vel.x, -vel.z) * MathUtils.radiansToDegrees
             yaw = MathUtils.lerpAngleDeg(yaw, targetYaw, min(1f, dt * 10f))
             if (camPointer == -1 && isSwinging) {
@@ -479,23 +683,53 @@ class SpiderSwingGame : ApplicationAdapter() {
     }
 
     private fun updateCharacterPose(dt: Float) {
-        val lean = if (isSwinging) -18f else if (!onGround) 12f else 0f
+        val speedXZ = sqrt(vel.x * vel.x + vel.z * vel.z)
+        val pitchBody = when {
+            isWallCrawling -> 0f
+            isSwinging -> -20f
+            !onGround -> 12f
+            else -> 0f
+        }
 
-        torso.transform.idt().translate(pos.x, pos.y + 0.1f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, lean)
-        head.transform.idt().translate(pos.x, pos.y + 0.95f, pos.z).rotate(Vector3.Y, yaw)
+        torso.transform.idt().translate(pos.x, pos.y + 0.15f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
+        pelvis.transform.idt().translate(pos.x, pos.y - 0.38f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
+        head.transform.idt().translate(pos.x, pos.y + 0.90f, pos.z).rotate(Vector3.Y, yaw)
 
-        val armAngle = if (isSwinging) 145f else if (!onGround) 45f else sin(swingTimer * 8f) * 20f
-        val legAngle = if (isSwinging) -32f else if (!onGround) -18f else 0f
+        eyeLeft.transform.idt().translate(pos.x, pos.y + 0.94f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(-0.12f, 0f, -0.23f).rotate(Vector3.Z, 16f)
+        eyeRight.transform.idt().translate(pos.x, pos.y + 0.94f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(0.12f, 0f, -0.23f).rotate(Vector3.Z, -16f)
 
-        leftArm.transform.idt().translate(pos.x, pos.y + 0.25f, pos.z).rotate(Vector3.Y, yaw)
-            .translate(-0.52f, 0.25f, 0f).rotate(Vector3.X, if (isSwinging) 30f else -armAngle)
-        rightArm.transform.idt().translate(pos.x, pos.y + 0.25f, pos.z).rotate(Vector3.Y, yaw)
-            .translate(0.52f, 0.25f, 0f).rotate(Vector3.X, armAngle)
+        val armSwing = when {
+            isWallCrawling -> sin(crawlAnimTime) * 40f
+            isSwinging -> 150f
+            onGround && speedXZ > 1f -> sin(animTimer * 12f) * 35f
+            !onGround -> 40f
+            else -> 0f
+        }
+        val legSwing = when {
+            isWallCrawling -> cos(crawlAnimTime) * 35f
+            isSwinging -> -35f
+            onGround && speedXZ > 1f -> sin(animTimer * 12f) * 40f
+            !onGround -> -22f
+            else -> 0f
+        }
 
-        leftLeg.transform.idt().translate(pos.x, pos.y - 0.6f, pos.z).rotate(Vector3.Y, yaw)
-            .translate(-0.22f, -0.25f, 0f).rotate(Vector3.X, legAngle)
-        rightLeg.transform.idt().translate(pos.x, pos.y - 0.6f, pos.z).rotate(Vector3.Y, yaw)
-            .translate(0.22f, -0.25f, 0f).rotate(Vector3.X, -legAngle * 0.5f)
+        leftUpperArm.transform.idt().translate(pos.x, pos.y + 0.40f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(-0.48f, 0f, 0f).rotate(Vector3.X, if (isSwinging) 25f else -armSwing).translate(0f, -0.20f, 0f)
+        leftForearm.transform.idt().set(leftUpperArm.transform).translate(0f, -0.44f, 0f)
+
+        rightUpperArm.transform.idt().translate(pos.x, pos.y + 0.40f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(0.48f, 0f, 0f).rotate(Vector3.X, armSwing).translate(0f, -0.20f, 0f)
+        rightForearm.transform.idt().set(rightUpperArm.transform).translate(0f, -0.44f, 0f)
+
+        leftThigh.transform.idt().translate(pos.x, pos.y - 0.52f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(-0.20f, 0f, 0f).rotate(Vector3.X, legSwing).translate(0f, -0.24f, 0f)
+        leftShin.transform.idt().set(leftThigh.transform).translate(0f, -0.48f, 0f)
+
+        rightThigh.transform.idt().translate(pos.x, pos.y - 0.52f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(0.20f, 0f, 0f).rotate(Vector3.X, if (isSwinging) -15f else -legSwing).translate(0f, -0.24f, 0f)
+        rightShin.transform.idt().set(rightThigh.transform).translate(0f, -0.48f, 0f)
 
         if (isSwinging) {
             val handPos = Vector3(pos.x, pos.y + 1.0f, pos.z)
@@ -503,10 +737,7 @@ class SpiderSwingGame : ApplicationAdapter() {
             val dir = Vector3(webAnchor).sub(handPos)
             val len = dir.len()
             val dirNorm = Vector3(dir).nor()
-            webInstance.transform.idt()
-                .translate(mid)
-                .rotate(Vector3.Y, dirNorm)
-                .scale(1f, len, 1f)
+            webInstance.transform.idt().translate(mid).rotate(Vector3.Y, dirNorm).scale(1f, len, 1f)
         }
     }
 
@@ -545,7 +776,13 @@ class SpiderSwingGame : ApplicationAdapter() {
         font.draw(spriteBatch, "SWING", swingBtnCenter.x - 48f, swingBtnCenter.y + 10f)
         font.draw(spriteBatch, "JUMP", jumpBtnCenter.x - 40f, jumpBtnCenter.y + 10f)
         val speed = sqrt(vel.x * vel.x + vel.z * vel.z).toInt()
-        font.draw(spriteBatch, "Speed: $speed m/s | Alt: ${pos.y.toInt()} m", 24f, Gdx.graphics.height - 24f)
+        val state = when {
+            isWallCrawling -> "WALL CRAWL"
+            isSwinging -> "SWINGING"
+            onGround -> "GROUND"
+            else -> "AIR (Jump: $jumpsRemaining)"
+        }
+        font.draw(spriteBatch, "$state | $speed m/s | Alt: ${pos.y.toInt()} m", 24f, Gdx.graphics.height - 24f)
         spriteBatch.end()
     }
 
@@ -561,6 +798,10 @@ class SpiderSwingGame : ApplicationAdapter() {
         shapeRenderer.dispose()
         spriteBatch.dispose()
         font.dispose()
+        sfxSwing?.dispose()
+        sfxJump?.dispose()
+        sfxLand?.dispose()
         createdModels.forEach { it.dispose() }
+        createdTextures.forEach { it.dispose() }
     }
 }
