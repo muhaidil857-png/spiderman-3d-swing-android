@@ -10,7 +10,9 @@ A third-person 3D web-swinging prototype for Android, built with Kotlin and LibG
 - Jump and double-jump with the **JUMP** button.
 - Crawl up building walls when you contact them in the air.
 - Complete the **City Patrol** activity by collecting the golden signal orbs placed across rooftops.
-- Collecting signals increases the displayed player level. The mission timer stops when all signals are collected.
+- Collecting signals increases the displayed player level. Progress is saved locally and restored when the game is reopened.
+- Moving traffic cars travel along the main avenues to make the city feel active.
+- Distant city objects are skipped during rendering to reduce unnecessary draw calls.
 
 ## Controls
 
@@ -22,6 +24,9 @@ A third-person 3D web-swinging prototype for Android, built with Kotlin and LibG
 | JUMP | Jump / double-jump |
 
 ## Build
+
+A GitHub Actions workflow builds a debug APK on pushes to this branch, pull requests targeting `main`, and manual dispatch. The APK is published as the `spider-swing-debug-apk` workflow artifact when the build succeeds.
+
 
 This is an Android Studio Gradle project. Open the repository in Android Studio and allow Gradle sync to complete, then run the `app` configuration on an Android device or emulator.
 
