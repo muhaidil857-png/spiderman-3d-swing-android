@@ -12,6 +12,7 @@ A third-person 3D web-swinging prototype for Android, built with Kotlin and LibG
 - Complete the **City Patrol** activity by collecting the golden signal orbs placed across rooftops.
 - Collecting signals increases the displayed player level. Progress is saved locally and restored when the game is reopened.
 - Moving traffic cars travel along the main avenues to make the city feel active.
+- Aerial patrol drones hover above selected rooftops. Tap **WEB** while close to disable them; defeated drones remain cleared after reopening the game.
 - Distant city objects are skipped during rendering to reduce unnecessary draw calls.
 
 ## Controls
@@ -22,6 +23,7 @@ A third-person 3D web-swinging prototype for Android, built with Kotlin and LibG
 | Drag on right side | Rotate camera |
 | SWING (hold) | Attach to a nearby rooftop anchor; release to let go |
 | JUMP | Jump / double-jump |
+| WEB | Disable a nearby patrol drone |
 
 ## Build
 
