@@ -44,6 +44,12 @@ class SpiderSwingGame : ApplicationAdapter() {
         val height: Float
     )
 
+    private data class MissionToken(
+        val position: Vector3,
+        val instance: ModelInstance,
+        var collected: Boolean = false
+    )
+
     private lateinit var cam: PerspectiveCamera
     private lateinit var modelBatch: ModelBatch
     private lateinit var environment: Environment
@@ -55,6 +61,11 @@ class SpiderSwingGame : ApplicationAdapter() {
     private val createdTextures = mutableListOf<Texture>()
     private val cityInstances = mutableListOf<ModelInstance>()
     private val buildings = mutableListOf<Building>()
+    private val missionTokens = mutableListOf<MissionToken>()
+    private var tokensCollected = 0
+    private var playerLevel = 1
+    private var missionElapsed = 0f
+    private var missionComplete = false
 
     private var sfxSwing: Sound? = null
     private var sfxJump: Sound? = null
@@ -129,6 +140,7 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         loadSounds()
         buildCity()
+        buildMissionTokens()
         buildSpiderMan()
         updateLayout()
         setupInput()
@@ -294,6 +306,24 @@ class SpiderSwingGame : ApplicationAdapter() {
                 createdModels.add(topModel)
                 cityInstances.add(ModelInstance(topModel, cx, bh + 1.6f, cz))
             }
+        }
+    }
+
+    private fun buildMissionTokens() {
+        val mb = ModelBuilder()
+        val tokenMaterial = Material(ColorAttribute.createDiffuse(Color(1f, 0.72f, 0.12f, 1f)))
+        val tokenModel = mb.createSphere(
+            1.35f, 1.35f, 1.35f, 12, 12, tokenMaterial,
+            (Usage.Position or Usage.Normal).toLong()
+        )
+        createdModels.add(tokenModel)
+
+        // Rooftop route: tokens are placed on separated buildings to encourage swinging.
+        buildings.filterIndexed { index, _ -> index % 5 == 1 }.take(10).forEach { building ->
+            val p = Vector3(building.x, building.height + 3.2f, building.z)
+            missionTokens.add(MissionToken(p, ModelInstance(tokenModel).apply {
+                transform.setToTranslation(p)
+            }))
         }
     }
 
@@ -500,6 +530,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     override fun render() {
         val dt = min(Gdx.graphics.deltaTime, 0.05f)
         updatePhysics(dt)
+        updateMission(dt)
         updateCharacterPose(dt)
         updateCamera(dt)
 
@@ -509,6 +540,7 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         modelBatch.begin(cam)
         for (inst in cityInstances) modelBatch.render(inst, environment)
+        for (token in missionTokens) if (!token.collected) modelBatch.render(token.instance, environment)
         modelBatch.render(torso, environment)
         modelBatch.render(pelvis, environment)
         modelBatch.render(head, environment)
@@ -526,6 +558,23 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch.end()
 
         drawHud()
+    }
+
+    private fun updateMission(dt: Float) {
+        if (!missionComplete) missionElapsed += dt
+        missionTokens.forEachIndexed { index, token ->
+            if (token.collected) return@forEachIndexed
+            val bob = sin(missionElapsed * 2.4f + index * 0.7f) * 0.35f
+            token.instance.transform.idt()
+                .translate(token.position.x, token.position.y + bob, token.position.z)
+                .rotate(Vector3.Y, (missionElapsed * 65f + index * 31f) % 360f)
+            if (pos.dst2(token.position) < 10f) {
+                token.collected = true
+                tokensCollected++
+                playerLevel = 1 + tokensCollected / 3
+                if (tokensCollected >= missionTokens.size) missionComplete = true
+            }
+        }
     }
 
     private fun updatePhysics(dt: Float) {
@@ -783,6 +832,9 @@ class SpiderSwingGame : ApplicationAdapter() {
             else -> "AIR (Jump: $jumpsRemaining)"
         }
         font.draw(spriteBatch, "$state | $speed m/s | Alt: ${pos.y.toInt()} m", 24f, Gdx.graphics.height - 24f)
+        val missionText = if (missionComplete) "CITY PATROL COMPLETE!" else "CITY PATROL: $tokensCollected/${missionTokens.size} SIGNALS"
+        font.draw(spriteBatch, "$missionText   LVL $playerLevel   TIME ${missionElapsed.toInt()}s", 24f, Gdx.graphics.height - 58f)
+        font.draw(spriteBatch, if (missionComplete) "All signals secured. Explore the city freely." else "Collect the golden signal orbs across the rooftops.", 24f, Gdx.graphics.height - 90f)
         spriteBatch.end()
     }
 
