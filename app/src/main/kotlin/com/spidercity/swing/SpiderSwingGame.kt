@@ -3,6 +3,7 @@ package com.spidercity.swing
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.InputAdapter
+import com.badlogic.gdx.Preferences
 import com.badlogic.gdx.audio.Sound
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
@@ -44,6 +45,27 @@ class SpiderSwingGame : ApplicationAdapter() {
         val height: Float
     )
 
+    private data class MissionToken(
+        val position: Vector3,
+        val instance: ModelInstance,
+        var collected: Boolean = false
+    )
+
+    private data class TrafficCar(
+        val instance: ModelInstance,
+        val horizontal: Boolean,
+        val lane: Float,
+        var coordinate: Float,
+        val speed: Float
+    )
+
+    private data class PatrolDrone(
+        val position: Vector3,
+        val instance: ModelInstance,
+        var active: Boolean = true,
+        val phase: Float
+    )
+
     private lateinit var cam: PerspectiveCamera
     private lateinit var modelBatch: ModelBatch
     private lateinit var environment: Environment
@@ -54,7 +76,19 @@ class SpiderSwingGame : ApplicationAdapter() {
     private val createdModels = mutableListOf<Model>()
     private val createdTextures = mutableListOf<Texture>()
     private val cityInstances = mutableListOf<ModelInstance>()
+    private val alwaysVisibleInstances = mutableSetOf<ModelInstance>()
     private val buildings = mutableListOf<Building>()
+    private val missionTokens = mutableListOf<MissionToken>()
+    private val trafficCars = mutableListOf<TrafficCar>()
+    private val patrolDrones = mutableListOf<PatrolDrone>()
+    private var dronesDefeated = 0
+    private var attackCooldown = 0f
+    private lateinit var progressPrefs: Preferences
+    private val renderPosition = Vector3()
+    private var tokensCollected = 0
+    private var playerLevel = 1
+    private var missionElapsed = 0f
+    private var missionComplete = false
 
     private var sfxSwing: Sound? = null
     private var sfxJump: Sound? = null
@@ -63,6 +97,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     private lateinit var torso: ModelInstance
     private lateinit var pelvis: ModelInstance
     private lateinit var head: ModelInstance
+    private lateinit var chestEmblem: ModelInstance
     private lateinit var eyeLeft: ModelInstance
     private lateinit var eyeRight: ModelInstance
     private lateinit var leftUpperArm: ModelInstance
@@ -108,6 +143,7 @@ class SpiderSwingGame : ApplicationAdapter() {
 
     private var swingBtnCenter = Vector2()
     private var jumpBtnCenter = Vector2()
+    private var attackBtnCenter = Vector2()
     private var btnRadius = 70f
 
     override fun create() {
@@ -115,6 +151,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         shapeRenderer = ShapeRenderer()
         spriteBatch = SpriteBatch()
         font = BitmapFont().apply { data.setScale(2.1f) }
+        progressPrefs = Gdx.app.getPreferences("spider-swing-progress")
 
         cam = PerspectiveCamera(68f, Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()).apply {
             near = 0.3f
@@ -129,6 +166,9 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         loadSounds()
         buildCity()
+        buildTraffic()
+        buildMissionTokens()
+        buildPatrolDrones()
         buildSpiderMan()
         updateLayout()
         setupInput()
@@ -238,6 +278,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         joyPos.set(joyCenter)
         swingBtnCenter.set(w * 0.86f, h * 0.28f)
         jumpBtnCenter.set(w * 0.72f, h * 0.18f)
+        attackBtnCenter.set(w * 0.86f, h * 0.54f)
     }
 
     private fun buildCity() {
@@ -250,7 +291,9 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         val groundModel = mb.createBox(700f, 1f, 700f, groundMat, attrs)
         createdModels.add(groundModel)
-        cityInstances.add(ModelInstance(groundModel, 0f, -0.5f, 0f))
+        val groundInstance = ModelInstance(groundModel, 0f, -0.5f, 0f)
+        cityInstances.add(groundInstance)
+        alwaysVisibleInstances.add(groundInstance)
 
         val rng = Random(42)
         val gridCount = 4
@@ -259,11 +302,15 @@ class SpiderSwingGame : ApplicationAdapter() {
         for (gx in -gridCount..gridCount) {
             val roadH = mb.createBox(650f, 0.12f, 14f, roadMat, attrs)
             createdModels.add(roadH)
-            cityInstances.add(ModelInstance(roadH, 0f, 0.05f, gx * spacing))
+            val horizontalRoad = ModelInstance(roadH, 0f, 0.05f, gx * spacing)
+            cityInstances.add(horizontalRoad)
+            alwaysVisibleInstances.add(horizontalRoad)
 
             val roadV = mb.createBox(14f, 0.12f, 650f, roadMat, attrs)
             createdModels.add(roadV)
-            cityInstances.add(ModelInstance(roadV, gx * spacing, 0.05f, 0f))
+            val verticalRoad = ModelInstance(roadV, gx * spacing, 0.05f, 0f)
+            cityInstances.add(verticalRoad)
+            alwaysVisibleInstances.add(verticalRoad)
         }
 
         val buildingMats = listOf(
@@ -297,6 +344,103 @@ class SpiderSwingGame : ApplicationAdapter() {
         }
     }
 
+    private fun buildTraffic() {
+        val mb = ModelBuilder()
+        val carMaterials = listOf(
+            Material(ColorAttribute.createDiffuse(Color(0.78f, 0.12f, 0.10f, 1f))),
+            Material(ColorAttribute.createDiffuse(Color(0.12f, 0.30f, 0.78f, 1f))),
+            Material(ColorAttribute.createDiffuse(Color(0.88f, 0.82f, 0.62f, 1f)))
+        )
+        val carModels = carMaterials.map { material ->
+            mb.createBox(4.2f, 1.45f, 2.15f, material, (Usage.Position or Usage.Normal).toLong())
+                .also { createdModels.add(it) }
+        }
+        val lanes = listOf(-192f, -96f, 0f, 96f, 192f)
+        lanes.forEachIndexed { index, lane ->
+            val horizontalInstance = ModelInstance(carModels[index % carModels.size])
+            trafficCars.add(TrafficCar(horizontalInstance, true, lane, -210f + index * 22f, 8f + index % 3))
+            cityInstances.add(horizontalInstance)
+            val verticalInstance = ModelInstance(carModels[(index + 1) % carModels.size])
+            trafficCars.add(TrafficCar(verticalInstance, false, lane, 210f - index * 25f, -(8f + index % 3)))
+            cityInstances.add(verticalInstance)
+        }
+    }
+
+    private fun updateTraffic(dt: Float) {
+        trafficCars.forEach { car ->
+            car.coordinate += car.speed * dt
+            if (car.coordinate > 220f) car.coordinate = -220f
+            if (car.coordinate < -220f) car.coordinate = 220f
+            if (car.horizontal) {
+                car.instance.transform.setToTranslation(car.coordinate, 0.78f, car.lane)
+            } else {
+                car.instance.transform.setToTranslation(car.lane, 0.78f, car.coordinate)
+                    .rotate(Vector3.Y, 90f)
+            }
+        }
+    }
+
+    private fun buildPatrolDrones() {
+        val mb = ModelBuilder()
+        val droneMaterial = Material(ColorAttribute.createDiffuse(Color(0.72f, 0.18f, 0.22f, 1f)))
+        val droneModel = mb.createSphere(2.1f, 1.35f, 2.1f, 10, 8, droneMaterial, (Usage.Position or Usage.Normal).toLong())
+        createdModels.add(droneModel)
+        buildings.filterIndexed { index, _ -> index % 11 == 2 }.take(5).forEachIndexed { index, building ->
+            val p = Vector3(building.x + 7f, building.height + 8f, building.z + 4f)
+            patrolDrones.add(PatrolDrone(p, ModelInstance(droneModel).apply { transform.setToTranslation(p) }, phase = index * 1.3f))
+        }
+        dronesDefeated = progressPrefs.getInteger("drones", 0).coerceIn(0, patrolDrones.size)
+        patrolDrones.forEachIndexed { index, drone -> drone.active = index >= dronesDefeated }
+    }
+
+    private fun attackNearbyDrone() {
+        if (attackCooldown > 0f) return
+        val target = patrolDrones.filter { it.active }
+            .minByOrNull { it.position.dst2(pos) }
+        if (target != null && target.position.dst2(pos) <= 22f * 22f) {
+            target.active = false
+            dronesDefeated++
+            progressPrefs.putInteger("drones", dronesDefeated)
+            progressPrefs.flush()
+            attackCooldown = 0.65f
+        } else {
+            attackCooldown = 0.25f
+        }
+    }
+
+    private fun updatePatrolDrones(dt: Float) {
+        attackCooldown = max(0f, attackCooldown - dt)
+        patrolDrones.forEach { drone ->
+            if (!drone.active) return@forEach
+            val bob = sin(animTimer * 2f + drone.phase) * 0.8f
+            drone.instance.transform.idt()
+                .translate(drone.position.x, drone.position.y + bob, drone.position.z)
+                .rotate(Vector3.Y, (animTimer * 55f + drone.phase * 40f) % 360f)
+        }
+    }
+
+    private fun buildMissionTokens() {
+        val mb = ModelBuilder()
+        val tokenMaterial = Material(ColorAttribute.createDiffuse(Color(1f, 0.72f, 0.12f, 1f)))
+        val tokenModel = mb.createSphere(
+            1.35f, 1.35f, 1.35f, 12, 12, tokenMaterial,
+            (Usage.Position or Usage.Normal).toLong()
+        )
+        createdModels.add(tokenModel)
+
+        // Rooftop route: tokens are placed on separated buildings to encourage swinging.
+        buildings.filterIndexed { index, _ -> index % 5 == 1 }.take(10).forEach { building ->
+            val p = Vector3(building.x, building.height + 3.2f, building.z)
+            missionTokens.add(MissionToken(p, ModelInstance(tokenModel).apply {
+                transform.setToTranslation(p)
+            }))
+        }
+        tokensCollected = progressPrefs.getInteger("tokens", 0).coerceIn(0, missionTokens.size)
+        missionTokens.forEachIndexed { index, token -> token.collected = index < tokensCollected }
+        playerLevel = 1 + tokensCollected / 3
+        missionComplete = missionTokens.isNotEmpty() && tokensCollected >= missionTokens.size
+    }
+
     private fun buildSpiderMan() {
         val mb = ModelBuilder()
         val attrs = (Usage.Position or Usage.Normal or Usage.TextureCoordinates).toLong()
@@ -306,21 +450,24 @@ class SpiderSwingGame : ApplicationAdapter() {
         val redMat = Material(TextureAttribute.createDiffuse(redTex))
         val blueMat = Material(TextureAttribute.createDiffuse(blueTex))
         val whiteMat = Material(ColorAttribute.createDiffuse(Color(0.96f, 0.98f, 1f, 1f)))
+        val emblemMat = Material(ColorAttribute.createDiffuse(Color(0.035f, 0.035f, 0.045f, 1f)))
 
         val torsoM = mb.createBox(0.72f, 0.85f, 0.40f, redMat, attrs)
         val pelvisM = mb.createBox(0.62f, 0.30f, 0.36f, blueMat, attrs)
         val headM = mb.createSphere(0.50f, 0.58f, 0.50f, 14, 14, redMat, attrs)
         val eyeM = mb.createBox(0.14f, 0.10f, 0.08f, whiteMat, (Usage.Position or Usage.Normal).toLong())
+        val emblemM = mb.createSphere(0.34f, 0.40f, 0.08f, 10, 8, emblemMat, (Usage.Position or Usage.Normal).toLong())
         val upperArmM = mb.createBox(0.22f, 0.48f, 0.22f, redMat, attrs)
         val forearmM = mb.createBox(0.20f, 0.48f, 0.20f, blueMat, attrs)
         val thighM = mb.createBox(0.26f, 0.52f, 0.26f, blueMat, attrs)
         val shinM = mb.createBox(0.24f, 0.52f, 0.24f, redMat, attrs)
         val webM = mb.createCylinder(0.07f, 1f, 0.07f, 6, whiteMat, (Usage.Position or Usage.Normal).toLong())
 
-        createdModels.addAll(listOf(torsoM, pelvisM, headM, eyeM, upperArmM, forearmM, thighM, shinM, webM))
+        createdModels.addAll(listOf(torsoM, pelvisM, headM, eyeM, emblemM, upperArmM, forearmM, thighM, shinM, webM))
         torso = ModelInstance(torsoM)
         pelvis = ModelInstance(pelvisM)
         head = ModelInstance(headM)
+        chestEmblem = ModelInstance(emblemM)
         eyeLeft = ModelInstance(eyeM)
         eyeRight = ModelInstance(eyeM)
         leftUpperArm = ModelInstance(upperArmM)
@@ -347,6 +494,10 @@ class SpiderSwingGame : ApplicationAdapter() {
                 }
                 if (Vector2.dst(x, y, jumpBtnCenter.x, jumpBtnCenter.y) <= btnRadius * 1.25f) {
                     triggerJump()
+                    return true
+                }
+                if (Vector2.dst(x, y, attackBtnCenter.x, attackBtnCenter.y) <= btnRadius * 1.1f) {
+                    attackNearbyDrone()
                     return true
                 }
                 if (x < Gdx.graphics.width * 0.45f && joyPointer == -1) {
@@ -500,6 +651,9 @@ class SpiderSwingGame : ApplicationAdapter() {
     override fun render() {
         val dt = min(Gdx.graphics.deltaTime, 0.05f)
         updatePhysics(dt)
+        updateTraffic(dt)
+        updatePatrolDrones(dt)
+        updateMission(dt)
         updateCharacterPose(dt)
         updateCamera(dt)
 
@@ -508,10 +662,16 @@ class SpiderSwingGame : ApplicationAdapter() {
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT)
 
         modelBatch.begin(cam)
-        for (inst in cityInstances) modelBatch.render(inst, environment)
+        for (inst in cityInstances) {
+            inst.transform.getTranslation(renderPosition)
+            if (inst in alwaysVisibleInstances || renderPosition.dst2(pos) < 260f * 260f) modelBatch.render(inst, environment)
+        }
+        for (token in missionTokens) if (!token.collected) modelBatch.render(token.instance, environment)
+        for (drone in patrolDrones) if (drone.active) modelBatch.render(drone.instance, environment)
         modelBatch.render(torso, environment)
         modelBatch.render(pelvis, environment)
         modelBatch.render(head, environment)
+        modelBatch.render(chestEmblem, environment)
         modelBatch.render(eyeLeft, environment)
         modelBatch.render(eyeRight, environment)
         modelBatch.render(leftUpperArm, environment)
@@ -526,6 +686,25 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch.end()
 
         drawHud()
+    }
+
+    private fun updateMission(dt: Float) {
+        if (!missionComplete) missionElapsed += dt
+        missionTokens.forEachIndexed { index, token ->
+            if (token.collected) return@forEachIndexed
+            val bob = sin(missionElapsed * 2.4f + index * 0.7f) * 0.35f
+            token.instance.transform.idt()
+                .translate(token.position.x, token.position.y + bob, token.position.z)
+                .rotate(Vector3.Y, (missionElapsed * 65f + index * 31f) % 360f)
+            if (pos.dst2(token.position) < 10f) {
+                token.collected = true
+                tokensCollected++
+                playerLevel = 1 + tokensCollected / 3
+                progressPrefs.putInteger("tokens", tokensCollected)
+                progressPrefs.flush()
+                if (tokensCollected >= missionTokens.size) missionComplete = true
+            }
+        }
     }
 
     private fun updatePhysics(dt: Float) {
@@ -694,6 +873,8 @@ class SpiderSwingGame : ApplicationAdapter() {
         torso.transform.idt().translate(pos.x, pos.y + 0.15f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
         pelvis.transform.idt().translate(pos.x, pos.y - 0.38f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
         head.transform.idt().translate(pos.x, pos.y + 0.90f, pos.z).rotate(Vector3.Y, yaw)
+        chestEmblem.transform.idt().translate(pos.x, pos.y + 0.22f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(0f, 0f, -0.235f).scale(0.72f, 0.78f, 0.35f)
 
         eyeLeft.transform.idt().translate(pos.x, pos.y + 0.94f, pos.z).rotate(Vector3.Y, yaw)
             .translate(-0.12f, 0f, -0.23f).rotate(Vector3.Z, 16f)
@@ -770,11 +951,14 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         shapeRenderer.setColor(0.18f, 0.48f, 0.92f, 0.55f)
         shapeRenderer.circle(jumpBtnCenter.x, jumpBtnCenter.y, btnRadius * 0.82f)
+        shapeRenderer.setColor(0.12f, 0.72f, 0.48f, 0.62f)
+        shapeRenderer.circle(attackBtnCenter.x, attackBtnCenter.y, btnRadius * 0.82f)
         shapeRenderer.end()
 
         spriteBatch.begin()
         font.draw(spriteBatch, "SWING", swingBtnCenter.x - 48f, swingBtnCenter.y + 10f)
         font.draw(spriteBatch, "JUMP", jumpBtnCenter.x - 40f, jumpBtnCenter.y + 10f)
+        font.draw(spriteBatch, "WEB", attackBtnCenter.x - 34f, attackBtnCenter.y + 10f)
         val speed = sqrt(vel.x * vel.x + vel.z * vel.z).toInt()
         val state = when {
             isWallCrawling -> "WALL CRAWL"
@@ -783,6 +967,11 @@ class SpiderSwingGame : ApplicationAdapter() {
             else -> "AIR (Jump: $jumpsRemaining)"
         }
         font.draw(spriteBatch, "$state | $speed m/s | Alt: ${pos.y.toInt()} m", 24f, Gdx.graphics.height - 24f)
+        val missionText = if (missionComplete) "CITY PATROL COMPLETE!" else "CITY PATROL: $tokensCollected/${missionTokens.size} SIGNALS"
+        font.draw(spriteBatch, "$missionText   LVL $playerLevel   TIME ${missionElapsed.toInt()}s", 24f, Gdx.graphics.height - 58f)
+        font.draw(spriteBatch, if (missionComplete) "All signals secured. Explore the city freely." else "Collect the golden signal orbs across the rooftops.", 24f, Gdx.graphics.height - 90f)
+        font.draw(spriteBatch, "TRAFFIC ${trafficCars.size} | DRONES $dronesDefeated/${patrolDrones.size}", 24f, Gdx.graphics.height - 122f)
+        font.draw(spriteBatch, "WEB: tap near a patrol drone to disable it", 24f, Gdx.graphics.height - 154f)
         spriteBatch.end()
     }
 
