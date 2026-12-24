@@ -59,6 +59,13 @@ class SpiderSwingGame : ApplicationAdapter() {
         val speed: Float
     )
 
+    private data class PatrolDrone(
+        val position: Vector3,
+        val instance: ModelInstance,
+        var active: Boolean = true,
+        val phase: Float
+    )
+
     private lateinit var cam: PerspectiveCamera
     private lateinit var modelBatch: ModelBatch
     private lateinit var environment: Environment
@@ -72,6 +79,9 @@ class SpiderSwingGame : ApplicationAdapter() {
     private val buildings = mutableListOf<Building>()
     private val missionTokens = mutableListOf<MissionToken>()
     private val trafficCars = mutableListOf<TrafficCar>()
+    private val patrolDrones = mutableListOf<PatrolDrone>()
+    private var dronesDefeated = 0
+    private var attackCooldown = 0f
     private lateinit var progressPrefs: Preferences
     private val renderPosition = Vector3()
     private var tokensCollected = 0
@@ -131,6 +141,7 @@ class SpiderSwingGame : ApplicationAdapter() {
 
     private var swingBtnCenter = Vector2()
     private var jumpBtnCenter = Vector2()
+    private var attackBtnCenter = Vector2()
     private var btnRadius = 70f
 
     override fun create() {
@@ -155,6 +166,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         buildCity()
         buildTraffic()
         buildMissionTokens()
+        buildPatrolDrones()
         buildSpiderMan()
         updateLayout()
         setupInput()
@@ -264,6 +276,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         joyPos.set(joyCenter)
         swingBtnCenter.set(w * 0.86f, h * 0.28f)
         jumpBtnCenter.set(w * 0.72f, h * 0.18f)
+        attackBtnCenter.set(w * 0.86f, h * 0.54f)
     }
 
     private fun buildCity() {
@@ -359,6 +372,45 @@ class SpiderSwingGame : ApplicationAdapter() {
         }
     }
 
+    private fun buildPatrolDrones() {
+        val mb = ModelBuilder()
+        val droneMaterial = Material(ColorAttribute.createDiffuse(Color(0.72f, 0.18f, 0.22f, 1f)))
+        val droneModel = mb.createSphere(2.1f, 1.35f, 2.1f, 10, 8, droneMaterial, (Usage.Position or Usage.Normal).toLong())
+        createdModels.add(droneModel)
+        buildings.filterIndexed { index, _ -> index % 11 == 2 }.take(5).forEachIndexed { index, building ->
+            val p = Vector3(building.x + 7f, building.height + 8f, building.z + 4f)
+            patrolDrones.add(PatrolDrone(p, ModelInstance(droneModel).apply { transform.setToTranslation(p) }, phase = index * 1.3f))
+        }
+        dronesDefeated = progressPrefs.getInteger("drones", 0).coerceIn(0, patrolDrones.size)
+        patrolDrones.forEachIndexed { index, drone -> drone.active = index >= dronesDefeated }
+    }
+
+    private fun attackNearbyDrone() {
+        if (attackCooldown > 0f) return
+        val target = patrolDrones.filter { it.active }
+            .minByOrNull { it.position.dst2(pos) }
+        if (target != null && target.position.dst2(pos) <= 22f * 22f) {
+            target.active = false
+            dronesDefeated++
+            progressPrefs.putInteger("drones", dronesDefeated)
+            progressPrefs.flush()
+            attackCooldown = 0.65f
+        } else {
+            attackCooldown = 0.25f
+        }
+    }
+
+    private fun updatePatrolDrones(dt: Float) {
+        attackCooldown = max(0f, attackCooldown - dt)
+        patrolDrones.forEach { drone ->
+            if (!drone.active) return@forEach
+            val bob = sin(animTimer * 2f + drone.phase) * 0.8f
+            drone.instance.transform.idt()
+                .translate(drone.position.x, drone.position.y + bob, drone.position.z)
+                .rotate(Vector3.Y, (animTimer * 55f + drone.phase * 40f) % 360f)
+        }
+    }
+
     private fun buildMissionTokens() {
         val mb = ModelBuilder()
         val tokenMaterial = Material(ColorAttribute.createDiffuse(Color(1f, 0.72f, 0.12f, 1f)))
@@ -431,6 +483,10 @@ class SpiderSwingGame : ApplicationAdapter() {
                 }
                 if (Vector2.dst(x, y, jumpBtnCenter.x, jumpBtnCenter.y) <= btnRadius * 1.25f) {
                     triggerJump()
+                    return true
+                }
+                if (Vector2.dst(x, y, attackBtnCenter.x, attackBtnCenter.y) <= btnRadius * 1.1f) {
+                    attackNearbyDrone()
                     return true
                 }
                 if (x < Gdx.graphics.width * 0.45f && joyPointer == -1) {
@@ -585,6 +641,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         val dt = min(Gdx.graphics.deltaTime, 0.05f)
         updatePhysics(dt)
         updateTraffic(dt)
+        updatePatrolDrones(dt)
         updateMission(dt)
         updateCharacterPose(dt)
         updateCamera(dt)
@@ -599,6 +656,7 @@ class SpiderSwingGame : ApplicationAdapter() {
             if (renderPosition.dst2(pos) < 260f * 260f) modelBatch.render(inst, environment)
         }
         for (token in missionTokens) if (!token.collected) modelBatch.render(token.instance, environment)
+        for (drone in patrolDrones) if (drone.active) modelBatch.render(drone.instance, environment)
         modelBatch.render(torso, environment)
         modelBatch.render(pelvis, environment)
         modelBatch.render(head, environment)
@@ -879,11 +937,14 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         shapeRenderer.setColor(0.18f, 0.48f, 0.92f, 0.55f)
         shapeRenderer.circle(jumpBtnCenter.x, jumpBtnCenter.y, btnRadius * 0.82f)
+        shapeRenderer.setColor(0.12f, 0.72f, 0.48f, 0.62f)
+        shapeRenderer.circle(attackBtnCenter.x, attackBtnCenter.y, btnRadius * 0.82f)
         shapeRenderer.end()
 
         spriteBatch.begin()
         font.draw(spriteBatch, "SWING", swingBtnCenter.x - 48f, swingBtnCenter.y + 10f)
         font.draw(spriteBatch, "JUMP", jumpBtnCenter.x - 40f, jumpBtnCenter.y + 10f)
+        font.draw(spriteBatch, "WEB", attackBtnCenter.x - 34f, attackBtnCenter.y + 10f)
         val speed = sqrt(vel.x * vel.x + vel.z * vel.z).toInt()
         val state = when {
             isWallCrawling -> "WALL CRAWL"
@@ -895,7 +956,8 @@ class SpiderSwingGame : ApplicationAdapter() {
         val missionText = if (missionComplete) "CITY PATROL COMPLETE!" else "CITY PATROL: $tokensCollected/${missionTokens.size} SIGNALS"
         font.draw(spriteBatch, "$missionText   LVL $playerLevel   TIME ${missionElapsed.toInt()}s", 24f, Gdx.graphics.height - 58f)
         font.draw(spriteBatch, if (missionComplete) "All signals secured. Explore the city freely." else "Collect the golden signal orbs across the rooftops.", 24f, Gdx.graphics.height - 90f)
-        font.draw(spriteBatch, "TRAFFIC ${trafficCars.size} | PROGRESS SAVED", 24f, Gdx.graphics.height - 122f)
+        font.draw(spriteBatch, "TRAFFIC ${trafficCars.size} | DRONES $dronesDefeated/${patrolDrones.size}", 24f, Gdx.graphics.height - 122f)
+        font.draw(spriteBatch, "WEB: tap near a patrol drone to disable it", 24f, Gdx.graphics.height - 154f)
         spriteBatch.end()
     }
 
