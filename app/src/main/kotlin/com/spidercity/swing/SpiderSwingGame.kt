@@ -3,6 +3,7 @@ package com.spidercity.swing
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.InputAdapter
+import com.badlogic.gdx.Preferences
 import com.badlogic.gdx.audio.Sound
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
@@ -50,6 +51,14 @@ class SpiderSwingGame : ApplicationAdapter() {
         var collected: Boolean = false
     )
 
+    private data class TrafficCar(
+        val instance: ModelInstance,
+        val horizontal: Boolean,
+        val lane: Float,
+        var coordinate: Float,
+        val speed: Float
+    )
+
     private lateinit var cam: PerspectiveCamera
     private lateinit var modelBatch: ModelBatch
     private lateinit var environment: Environment
@@ -62,6 +71,9 @@ class SpiderSwingGame : ApplicationAdapter() {
     private val cityInstances = mutableListOf<ModelInstance>()
     private val buildings = mutableListOf<Building>()
     private val missionTokens = mutableListOf<MissionToken>()
+    private val trafficCars = mutableListOf<TrafficCar>()
+    private lateinit var progressPrefs: Preferences
+    private val renderPosition = Vector3()
     private var tokensCollected = 0
     private var playerLevel = 1
     private var missionElapsed = 0f
@@ -126,6 +138,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         shapeRenderer = ShapeRenderer()
         spriteBatch = SpriteBatch()
         font = BitmapFont().apply { data.setScale(2.1f) }
+        progressPrefs = Gdx.app.getPreferences("spider-swing-progress")
 
         cam = PerspectiveCamera(68f, Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()).apply {
             near = 0.3f
@@ -140,6 +153,7 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         loadSounds()
         buildCity()
+        buildTraffic()
         buildMissionTokens()
         buildSpiderMan()
         updateLayout()
@@ -309,6 +323,42 @@ class SpiderSwingGame : ApplicationAdapter() {
         }
     }
 
+    private fun buildTraffic() {
+        val mb = ModelBuilder()
+        val carMaterials = listOf(
+            Material(ColorAttribute.createDiffuse(Color(0.78f, 0.12f, 0.10f, 1f))),
+            Material(ColorAttribute.createDiffuse(Color(0.12f, 0.30f, 0.78f, 1f))),
+            Material(ColorAttribute.createDiffuse(Color(0.88f, 0.82f, 0.62f, 1f)))
+        )
+        val carModels = carMaterials.map { material ->
+            mb.createBox(4.2f, 1.45f, 2.15f, material, (Usage.Position or Usage.Normal).toLong())
+                .also { createdModels.add(it) }
+        }
+        val lanes = listOf(-192f, -96f, 0f, 96f, 192f)
+        lanes.forEachIndexed { index, lane ->
+            val horizontalInstance = ModelInstance(carModels[index % carModels.size])
+            trafficCars.add(TrafficCar(horizontalInstance, true, lane, -210f + index * 22f, 8f + index % 3))
+            cityInstances.add(horizontalInstance)
+            val verticalInstance = ModelInstance(carModels[(index + 1) % carModels.size])
+            trafficCars.add(TrafficCar(verticalInstance, false, lane, 210f - index * 25f, -(8f + index % 3)))
+            cityInstances.add(verticalInstance)
+        }
+    }
+
+    private fun updateTraffic(dt: Float) {
+        trafficCars.forEach { car ->
+            car.coordinate += car.speed * dt
+            if (car.coordinate > 220f) car.coordinate = -220f
+            if (car.coordinate < -220f) car.coordinate = 220f
+            if (car.horizontal) {
+                car.instance.transform.setToTranslation(car.coordinate, 1.1f, car.lane)
+            } else {
+                car.instance.transform.setToTranslation(car.lane, 1.1f, car.coordinate)
+                    .rotate(Vector3.Y, 90f)
+            }
+        }
+    }
+
     private fun buildMissionTokens() {
         val mb = ModelBuilder()
         val tokenMaterial = Material(ColorAttribute.createDiffuse(Color(1f, 0.72f, 0.12f, 1f)))
@@ -325,6 +375,10 @@ class SpiderSwingGame : ApplicationAdapter() {
                 transform.setToTranslation(p)
             }))
         }
+        tokensCollected = progressPrefs.getInteger("tokens", 0).coerceIn(0, missionTokens.size)
+        missionTokens.forEachIndexed { index, token -> token.collected = index < tokensCollected }
+        playerLevel = 1 + tokensCollected / 3
+        missionComplete = missionTokens.isNotEmpty() && tokensCollected >= missionTokens.size
     }
 
     private fun buildSpiderMan() {
@@ -530,6 +584,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     override fun render() {
         val dt = min(Gdx.graphics.deltaTime, 0.05f)
         updatePhysics(dt)
+        updateTraffic(dt)
         updateMission(dt)
         updateCharacterPose(dt)
         updateCamera(dt)
@@ -539,7 +594,10 @@ class SpiderSwingGame : ApplicationAdapter() {
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT or GL20.GL_DEPTH_BUFFER_BIT)
 
         modelBatch.begin(cam)
-        for (inst in cityInstances) modelBatch.render(inst, environment)
+        for (inst in cityInstances) {
+            inst.transform.getTranslation(renderPosition)
+            if (renderPosition.dst2(pos) < 260f * 260f) modelBatch.render(inst, environment)
+        }
         for (token in missionTokens) if (!token.collected) modelBatch.render(token.instance, environment)
         modelBatch.render(torso, environment)
         modelBatch.render(pelvis, environment)
@@ -572,6 +630,8 @@ class SpiderSwingGame : ApplicationAdapter() {
                 token.collected = true
                 tokensCollected++
                 playerLevel = 1 + tokensCollected / 3
+                progressPrefs.putInteger("tokens", tokensCollected)
+                progressPrefs.flush()
                 if (tokensCollected >= missionTokens.size) missionComplete = true
             }
         }
@@ -835,6 +895,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         val missionText = if (missionComplete) "CITY PATROL COMPLETE!" else "CITY PATROL: $tokensCollected/${missionTokens.size} SIGNALS"
         font.draw(spriteBatch, "$missionText   LVL $playerLevel   TIME ${missionElapsed.toInt()}s", 24f, Gdx.graphics.height - 58f)
         font.draw(spriteBatch, if (missionComplete) "All signals secured. Explore the city freely." else "Collect the golden signal orbs across the rooftops.", 24f, Gdx.graphics.height - 90f)
+        font.draw(spriteBatch, "TRAFFIC ${trafficCars.size} | PROGRESS SAVED", 24f, Gdx.graphics.height - 122f)
         spriteBatch.end()
     }
 
