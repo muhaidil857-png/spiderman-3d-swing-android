@@ -96,6 +96,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     private lateinit var torso: ModelInstance
     private lateinit var pelvis: ModelInstance
     private lateinit var head: ModelInstance
+    private lateinit var chestEmblem: ModelInstance
     private lateinit var eyeLeft: ModelInstance
     private lateinit var eyeRight: ModelInstance
     private lateinit var leftUpperArm: ModelInstance
@@ -364,9 +365,9 @@ class SpiderSwingGame : ApplicationAdapter() {
             if (car.coordinate > 220f) car.coordinate = -220f
             if (car.coordinate < -220f) car.coordinate = 220f
             if (car.horizontal) {
-                car.instance.transform.setToTranslation(car.coordinate, 1.1f, car.lane)
+                car.instance.transform.setToTranslation(car.coordinate, 0.78f, car.lane)
             } else {
-                car.instance.transform.setToTranslation(car.lane, 1.1f, car.coordinate)
+                car.instance.transform.setToTranslation(car.lane, 0.78f, car.coordinate)
                     .rotate(Vector3.Y, 90f)
             }
         }
@@ -442,21 +443,24 @@ class SpiderSwingGame : ApplicationAdapter() {
         val redMat = Material(TextureAttribute.createDiffuse(redTex))
         val blueMat = Material(TextureAttribute.createDiffuse(blueTex))
         val whiteMat = Material(ColorAttribute.createDiffuse(Color(0.96f, 0.98f, 1f, 1f)))
+        val emblemMat = Material(ColorAttribute.createDiffuse(Color(0.035f, 0.035f, 0.045f, 1f)))
 
         val torsoM = mb.createBox(0.72f, 0.85f, 0.40f, redMat, attrs)
         val pelvisM = mb.createBox(0.62f, 0.30f, 0.36f, blueMat, attrs)
         val headM = mb.createSphere(0.50f, 0.58f, 0.50f, 14, 14, redMat, attrs)
         val eyeM = mb.createBox(0.14f, 0.10f, 0.08f, whiteMat, (Usage.Position or Usage.Normal).toLong())
+        val emblemM = mb.createSphere(0.34f, 0.40f, 0.08f, 10, 8, emblemMat, (Usage.Position or Usage.Normal).toLong())
         val upperArmM = mb.createBox(0.22f, 0.48f, 0.22f, redMat, attrs)
         val forearmM = mb.createBox(0.20f, 0.48f, 0.20f, blueMat, attrs)
         val thighM = mb.createBox(0.26f, 0.52f, 0.26f, blueMat, attrs)
         val shinM = mb.createBox(0.24f, 0.52f, 0.24f, redMat, attrs)
         val webM = mb.createCylinder(0.07f, 1f, 0.07f, 6, whiteMat, (Usage.Position or Usage.Normal).toLong())
 
-        createdModels.addAll(listOf(torsoM, pelvisM, headM, eyeM, upperArmM, forearmM, thighM, shinM, webM))
+        createdModels.addAll(listOf(torsoM, pelvisM, headM, eyeM, emblemM, upperArmM, forearmM, thighM, shinM, webM))
         torso = ModelInstance(torsoM)
         pelvis = ModelInstance(pelvisM)
         head = ModelInstance(headM)
+        chestEmblem = ModelInstance(emblemM)
         eyeLeft = ModelInstance(eyeM)
         eyeRight = ModelInstance(eyeM)
         leftUpperArm = ModelInstance(upperArmM)
@@ -660,6 +664,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch.render(torso, environment)
         modelBatch.render(pelvis, environment)
         modelBatch.render(head, environment)
+        modelBatch.render(chestEmblem, environment)
         modelBatch.render(eyeLeft, environment)
         modelBatch.render(eyeRight, environment)
         modelBatch.render(leftUpperArm, environment)
@@ -861,6 +866,8 @@ class SpiderSwingGame : ApplicationAdapter() {
         torso.transform.idt().translate(pos.x, pos.y + 0.15f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
         pelvis.transform.idt().translate(pos.x, pos.y - 0.38f, pos.z).rotate(Vector3.Y, yaw).rotate(Vector3.X, pitchBody)
         head.transform.idt().translate(pos.x, pos.y + 0.90f, pos.z).rotate(Vector3.Y, yaw)
+        chestEmblem.transform.idt().translate(pos.x, pos.y + 0.22f, pos.z).rotate(Vector3.Y, yaw)
+            .translate(0f, 0f, -0.235f).scale(0.72f, 0.78f, 0.35f)
 
         eyeLeft.transform.idt().translate(pos.x, pos.y + 0.94f, pos.z).rotate(Vector3.Y, yaw)
             .translate(-0.12f, 0f, -0.23f).rotate(Vector3.Z, 16f)
