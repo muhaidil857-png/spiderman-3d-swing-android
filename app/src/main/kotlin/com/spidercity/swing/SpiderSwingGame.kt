@@ -76,6 +76,7 @@ class SpiderSwingGame : ApplicationAdapter() {
     private val createdModels = mutableListOf<Model>()
     private val createdTextures = mutableListOf<Texture>()
     private val cityInstances = mutableListOf<ModelInstance>()
+    private val alwaysVisibleInstances = mutableSetOf<ModelInstance>()
     private val buildings = mutableListOf<Building>()
     private val missionTokens = mutableListOf<MissionToken>()
     private val trafficCars = mutableListOf<TrafficCar>()
@@ -290,7 +291,9 @@ class SpiderSwingGame : ApplicationAdapter() {
 
         val groundModel = mb.createBox(700f, 1f, 700f, groundMat, attrs)
         createdModels.add(groundModel)
-        cityInstances.add(ModelInstance(groundModel, 0f, -0.5f, 0f))
+        val groundInstance = ModelInstance(groundModel, 0f, -0.5f, 0f)
+        cityInstances.add(groundInstance)
+        alwaysVisibleInstances.add(groundInstance)
 
         val rng = Random(42)
         val gridCount = 4
@@ -299,11 +302,15 @@ class SpiderSwingGame : ApplicationAdapter() {
         for (gx in -gridCount..gridCount) {
             val roadH = mb.createBox(650f, 0.12f, 14f, roadMat, attrs)
             createdModels.add(roadH)
-            cityInstances.add(ModelInstance(roadH, 0f, 0.05f, gx * spacing))
+            val horizontalRoad = ModelInstance(roadH, 0f, 0.05f, gx * spacing)
+            cityInstances.add(horizontalRoad)
+            alwaysVisibleInstances.add(horizontalRoad)
 
             val roadV = mb.createBox(14f, 0.12f, 650f, roadMat, attrs)
             createdModels.add(roadV)
-            cityInstances.add(ModelInstance(roadV, gx * spacing, 0.05f, 0f))
+            val verticalRoad = ModelInstance(roadV, gx * spacing, 0.05f, 0f)
+            cityInstances.add(verticalRoad)
+            alwaysVisibleInstances.add(verticalRoad)
         }
 
         val buildingMats = listOf(
@@ -657,7 +664,7 @@ class SpiderSwingGame : ApplicationAdapter() {
         modelBatch.begin(cam)
         for (inst in cityInstances) {
             inst.transform.getTranslation(renderPosition)
-            if (renderPosition.dst2(pos) < 260f * 260f) modelBatch.render(inst, environment)
+            if (inst in alwaysVisibleInstances || renderPosition.dst2(pos) < 260f * 260f) modelBatch.render(inst, environment)
         }
         for (token in missionTokens) if (!token.collected) modelBatch.render(token.instance, environment)
         for (drone in patrolDrones) if (drone.active) modelBatch.render(drone.instance, environment)
